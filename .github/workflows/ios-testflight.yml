@@ -1,0 +1,115 @@
+name: iOS TestFlight
+
+# Подписывает приложение через API-ключ App Store Connect и загружает в TestFlight.
+# Нужны секреты репозитория (Settings → Secrets and variables → Actions):
+#   ASC_KEY_ID      — Key ID API-ключа (10 символов)
+#   ASC_ISSUER_ID   — Issuer ID (UUID над списком ключей)
+#   ASC_KEY_P8      — всё содержимое файла AuthKey_XXXXXXXXXX.p8
+#   APPLE_TEAM_ID   — Team ID (10 символов, developer.apple.com → Membership)
+
+on:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/ios-testflight.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      HAS_P8: ${{ secrets.ASC_KEY_P8 != '' }}
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - name: Check secrets
+        id: secrets
+        run: |
+          missing=""
+          [ -n "$ASC_KEY_ID" ]    || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          [ "$HAS_P8" = "true" ]  || missing="$missing ASC_KEY_P8"
+          if [ -n "$missing" ]; then
+            echo "::warning::Не заданы секреты:$missing — загрузка в TestFlight пропущена."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.ok == 'true'
+
+      - name: Generate Xcode project
+        if: steps.secrets.outputs.ok == 'true'
+        run: |
+          brew install xcodegen
+          cd ios-app && xcodegen generate
+
+      - name: Install API key
+        if: steps.secrets.outputs.ok == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$HOME/private_keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Archive (signed)
+        if: steps.secrets.outputs.ok == 'true'
+        run: |
+          cd ios-app
+          set -o pipefail
+          xcodebuild archive \
+            -project ProcessMakerApp.xcodeproj -scheme ProcessMaker \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/ProcessMaker.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || { tail -80 archive.log; exit 1; }
+
+      - name: Export & upload to App Store Connect
+        if: steps.secrets.outputs.ok == 'true'
+        run: |
+          cd ios-app
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          EOF
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$PWD/build/ProcessMaker.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$PWD/build/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            | tee export.log | tail -40
+          echo "### Загружено в App Store Connect: версия 1.x, сборка $BUILD_NUMBER" >> "$GITHUB_STEP_SUMMARY"
+          echo "Через 5–30 минут сборка появится в App Store Connect → TestFlight." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove API key
+        if: always()
+        run: rm -rf "$HOME/private_keys"

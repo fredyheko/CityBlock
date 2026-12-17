@@ -27,3 +27,12 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         ENABLE_BITCODE: NO
+        # Только стандартный HTTPS — без вопроса об экспортном шифровании в TestFlight
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+schemes:
+  ProcessMaker:
+    build:
+      targets:
+        ProcessMaker: all
+    archive:
+      config: Release
