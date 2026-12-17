@@ -14,7 +14,7 @@ struct FormTarget: Identifiable {
 final class Store: ObservableObject {
     static let tabs = [("unassigned", "Unassigned"), ("todo", "Inbox"), ("draft", "Draft")]
 
-    @Published var tab = "unassigned"
+    @Published var tab = "todo" // при открытии — Inbox
     @Published var cases: [PmCase] = []
     @Published var counts: [String: Int] = [:]
     @Published var status = ""
